@@ -1,0 +1,3 @@
+APP_NAME = "Nova Binder"
+APP_VERSION = "1.2.3"
+PROFILE_FORMAT = 3

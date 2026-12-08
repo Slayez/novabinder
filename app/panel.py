@@ -1,0 +1,228 @@
+"""Геометрия админ-панели по одному якорю.
+
+Панель администратора ищется по сплошной жёлтой кнопке «Закрыть обращение»
+в нижней части экрана. Все остальные точки (поле ответа, «Ответить», действия)
+считаются от её прямоугольника. Ни OCR, ни заголовок окна игры не нужны:
+работает и для игры, и для отдельного окна браузера.
+"""
+from dataclasses import dataclass
+import numpy as np
+
+# Прямоугольник жёлтой кнопки на эталонном скриншоте 1920x1080.
+REF_CLOSE = (1584.0, 993.0, 148.0, 28.0)
+# Центры кнопок относительно левого верхнего угла жёлтой кнопки.
+OFFSETS = {
+    "tp_to_player": (-219.5, -54.0),
+    "tp_to_self": (-84.0, -54.0),
+    "spectate": (48.0, -54.0),
+    "spectate_cheat": (207.5, -54.0),
+    "mute": (-265.0, -19.0),
+    "kick": (-215.0, -19.0),
+    "mark": (-227.5, 13.5),
+    "transfer": (-83.5, 13.5),
+    "close": (73.5, 13.5),
+    "input": (-29.0, 67.0),
+    "answer": (279.0, 67.0),
+    "back": (-284.0, -861.0),
+}
+TITLES = {
+    "tp_to_player": "Телепорт к игроку",
+    "tp_to_self": "Телепорт к себе",
+    "spectate": "Наблюдение",
+    "spectate_cheat": "Наблюдение за читом",
+    "mute": "Мут",
+    "kick": "Кик",
+    "mark": "Передать метку",
+    "transfer": "Передать обращение",
+    "close": "Закрыть обращение",
+    "input": "Поле ответа",
+    "answer": "Ответить",
+    "back": "← К списку",
+}
+# Порядок для страницы диагностики.
+POINT_ORDER = ["input", "answer", "tp_to_player", "tp_to_self", "spectate",
+               "spectate_cheat", "mute", "kick", "mark", "transfer", "close", "back"]
+
+
+@dataclass(frozen=True)
+class PanelGeometry:
+    """Найденный якорь и экран, на котором он находится (физ. координаты)."""
+    box: tuple          # left, top, width, height жёлтой кнопки
+    monitor: tuple      # left, top, width, height монитора
+
+    @property
+    def scale(self):
+        return (self.box[2] / REF_CLOSE[2], self.box[3] / REF_CLOSE[3])
+
+    def point(self, name):
+        dx, dy = OFFSETS[name]
+        sx, sy = self.scale
+        return (round(self.box[0] + dx * sx), round(self.box[1] + dy * sy))
+
+    def points(self):
+        return {name: self.point(name) for name in POINT_ORDER}
+
+
+def yellow_mask(frame):
+    """Маска жёлтой заливки кнопки. Проходит и по затемнённой панели.
+
+    Только uint8-сравнения: на экране 5120×1440 это в ~2 раза быстрее, чем
+    приведение каналов к int16. Условие b < 45 отсекает серые кнопки, поэтому
+    возможное переполнение b + 4 на результат не влияет.
+    """
+    r = frame[:, :, 0]
+    g = frame[:, :, 1]
+    b = frame[:, :, 2]
+    return ((r > 35) & (g > 25) & (b < 45) &
+            (r > g) & (g > b + 4) & (r > b + 8))
+
+
+def _runs(flags):
+    """Непрерывные отрезки True в одномерной маске."""
+    runs = []
+    start = None
+    for i, value in enumerate(flags):
+        if value:
+            if start is None:
+                start = i
+        elif start is not None:
+            runs.append((start, i))
+            start = None
+    if start is not None:
+        runs.append((start, len(flags)))
+    return runs
+
+
+def _row_runs(counts, threshold):
+    """Непрерывные отрезки строк, где count >= threshold."""
+    return _runs(counts >= threshold)
+
+
+def _box_ok(box, frame_w, frame_h):
+    x, y, w, h = box
+    if w < 72 or h < 10 or h > 100:
+        return False
+    if w > min(1200, frame_w * 0.55):
+        return False
+    aspect = w / max(h, 1)
+    # Мелкие якоря (окно 1024×576) уже, поэтому допускаем их только при
+    # эталонных пропорциях. Случайные жёлтые плашки 69×17 и 64×18 не проходят.
+    if w < 80:
+        return 4.6 <= aspect <= 6.2
+    return 4.0 <= aspect <= 6.8
+
+
+def _sample(frame, x, y, radius=2):
+    h, w = frame.shape[:2]
+    x0, x1 = max(0, int(x) - radius), min(w, int(x) + radius + 1)
+    y0, y1 = max(0, int(y) - radius), min(h, int(y) + radius + 1)
+    if x0 >= x1 or y0 >= y1:
+        return None
+    patch = frame[y0:y1, x0:x1].reshape(-1, 3).astype(np.int16)
+    return patch.mean(axis=0)
+
+
+def _context_score(frame, box):
+    """Проверяет окружение по «пустым» местам кнопок: красный Мут слева,
+    серый ряд действий, тёмное поле ответа и кнопка «Ответить»."""
+    x, y, w, h = box
+    sx, sy = w / REF_CLOSE[2], h / REF_CLOSE[3]
+
+    def sample(dx, dy):
+        return _sample(frame, x + dx * sx, y + dy * sy)
+
+    score = 0
+    color = sample(-284.0, -19.0)   # левый край красной «Мут»
+    if color is not None and color[0] > 28 and color[1] < 45 and color[2] < 50 \
+            and color[0] > color[1] + 6:
+        score += 1
+    color = sample(-279.0, -63.0)   # левый край серого «Телепорт к игроку»
+    if color is not None:
+        mx, mn = color.max(), color.min()
+        if 15 < mx < 95 and mx - mn < 20:
+            score += 1
+    color = sample(-264.0, 67.0)    # левый край поля ответа
+    if color is not None and color.max() < 55:
+        score += 1
+    color = sample(211.0, 67.0)     # правый край поля ответа
+    if color is not None and color.max() < 55:
+        score += 1
+    color = sample(246.0, 67.0)     # левый край «Ответить»
+    if color is not None and color.max() < 70:
+        score += 1
+    return score
+
+
+def find_close_box(frame, rois=None):
+    """Ищет жёлтую кнопку закрытия обращения. rois — (x,y,w,h) в кадре."""
+    h, w = frame.shape[:2]
+    if rois is None:
+        rois = [(0, 0, w, h)]
+    candidates = []
+    for rx, ry, rw, rh in rois:
+        rx = max(0, int(rx))
+        ry = max(0, int(ry))
+        rw = min(int(rw), w - rx)
+        rh = min(int(rh), h - ry)
+        if rw < 60 or rh < 40:
+            continue
+        sub = frame[ry:ry + rh, rx:rx + rw]
+        mask = yellow_mask(sub)
+        rows = mask.sum(axis=1)
+        peak = int(rows.max()) if len(rows) else 0
+        if peak < 10:
+            continue
+        # Несколько порогов: рядом с панелью может быть большая жёлтая плашка,
+        # из-за которой 55% от пика «съедят» узкую кнопку закрытия.
+        thresholds = {10, 30, 70, 130, max(10, int(peak * 0.55))}
+        seen = set()
+        for threshold in sorted(thresholds):
+            for y0, y1 in _row_runs(rows, threshold):
+                band = mask[y0:y1]
+                # Разбиваем строку на колонки: иначе жёлтый элемент в другой
+                # части широкого экрана раздувает общий bbox и ломает детект.
+                for x0, x1 in _runs(band.any(axis=0)):
+                    if x1 - x0 < 20:
+                        continue
+                    box = (rx + x0, ry + y0, x1 - x0, y1 - y0)
+                    if box in seen or not _box_ok(box, w, h):
+                        continue
+                    seen.add(box)
+                    fill = float(band[:, x0:x1].mean())
+                    if fill < 0.82:
+                        continue
+                    matches = _context_score(frame, box)
+                    aspect = box[2] / max(box[3], 1)
+                    if matches >= 4 or (fill > 0.97 and 4.6 <= aspect <= 6.0 and matches >= 3):
+                        candidates.append((box, fill, matches))
+    if not candidates:
+        return None
+    # Большая кнопка важнее мелкой, контекст — при близких размерах.
+    candidates.sort(key=lambda c: (c[0][2] * c[0][3]) * (1.0 + 0.35 * c[2]), reverse=True)
+    return candidates[0][0]
+
+
+def detect(frame, monitor_rects, origin=(0, 0)):
+    """frame — RGB кадра; monitor_rects — прямоугольники в координатах кадра."""
+    rois = []
+    for x, y, w, h in monitor_rects:
+        # Правая и нижняя части экрана: там живёт панель администратора.
+        rois.append((x + int(w * 0.38), y + int(h * 0.34),
+                     w - int(w * 0.38), h - int(h * 0.34)))
+    box = find_close_box(frame, rois)
+    if box is None:
+        return None
+    ox, oy = origin
+    abs_box = (box[0] + ox, box[1] + oy, box[2], box[3])
+    # Монитор, в котором лежит найденный якорь.
+    cx = abs_box[0] + abs_box[2] / 2
+    cy = abs_box[1] + abs_box[3] / 2
+    chosen = None
+    for x, y, w, h in monitor_rects:
+        if x + ox <= cx < x + ox + w and y + oy <= cy < y + oy + h:
+            chosen = (x + ox, y + oy, w, h)
+            break
+    if chosen is None:
+        mx, my, mw, mh = monitor_rects[0]
+        chosen = (mx + ox, my + oy, mw, mh)
+    return PanelGeometry(abs_box, chosen)
