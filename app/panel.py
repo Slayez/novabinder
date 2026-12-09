@@ -1,9 +1,10 @@
 """Геометрия админ-панели по одному якорю.
 
-Панель администратора ищется по сплошной жёлтой кнопке «Закрыть обращение»
-в нижней части экрана. Все остальные точки (поле ответа, «Ответить», действия)
-считаются от её прямоугольника. Ни OCR, ни заголовок окна игры не нужны:
-работает и для игры, и для отдельного окна браузера.
+Панель администратора ищется по жёлтой кнопке «Закрыть обращение» в нижней
+части экрана: подходит и яркая заливка, и затемнённая оливковая кнопка с жёлтым
+текстом. Все остальные точки (поле ответа, «Ответить») считаются от её
+прямоугольника. Ни OCR, ни заголовок окна игры не нужны: работает и для игры,
+и для отдельного окна браузера.
 """
 from dataclasses import dataclass
 import numpy as np
@@ -95,6 +96,21 @@ def yellow_mask(frame):
     b = frame[:, :, 2]
     return ((r > 35) & (g > 25) & (b < 45) &
             (r > g) & (g > b + 4) & (r > b + 8))
+
+
+def dim_yellow_mask(frame):
+    """Маска затемнённой оливковой кнопки «Закрыть обращение».
+
+    В новой широкой панели кнопка не залита ярко-жёлтым: фон тёмно-оливковый
+    (~93, 84, 53), а жёлтым нарисован только текст. Яркая маска видит лишь
+    буквы и не может собрать прямоугольник кнопки. Границы каналов подобраны
+    так, чтобы оливковый фон проходил, а серые панели и яркий текст — нет.
+    """
+    r = frame[:, :, 0]
+    g = frame[:, :, 1]
+    b = frame[:, :, 2]
+    return ((r > 55) & (r < 160) & (g > 45) & (g < 150) & (b < 85) &
+            (r > g + 5) & (g > b + 15))
 
 
 def _runs(flags):
@@ -205,17 +221,69 @@ def _wide_context_score(frame, box):
     return score
 
 
+def _wide_alignment(frame, box):
+    """Проверяет взаимное расположение поля ответа и кнопки «Ответить».
+
+    На широкой панели они находятся на фиксированных смещениях от кнопки
+    закрытия. Совпадение обоих тёмных прямоугольников надёжно отличает новую
+    раскладку от классической, даже если сама кнопка закрытия затемнена.
+    """
+    x, y, w, h = box
+    sx, sy = w / WIDE_REF_CLOSE[2], h / WIDE_REF_CLOSE[3]
+    field = _sample(frame, x + 470.0 * sx, y + 58.0 * sy)
+    answer = _sample(frame, x + 665.0 * sx, y + 49.0 * sy)
+    return (field is not None and field.max() < 55 and
+            answer is not None and answer.max() < 70)
+
+
 def infer_layout(frame, box):
     """narrow = классическая панель; wide = новая широкая админка."""
-    return "wide" if _wide_context_score(frame, box) > _context_score(frame, box) else "narrow"
+    wide_matches = _wide_context_score(frame, box)
+    if wide_matches >= 3 and _wide_alignment(frame, box):
+        return "wide"
+    return "wide" if wide_matches > _context_score(frame, box) else "narrow"
+
+
+def _mask_candidates(mask, rx, ry, frame_w, frame_h, min_fill):
+    """Собирает прямоугольные кандидаты из маски в пределах ROI."""
+    rows = mask.sum(axis=1)
+    peak = int(rows.max()) if len(rows) else 0
+    if peak < 10:
+        return []
+    # Несколько порогов: рядом с панелью может быть большая жёлтая плашка,
+    # из-за которой 55% от пика «съедят» узкую кнопку закрытия.
+    thresholds = {
+        10, 30, 70, 130,
+        max(10, int(peak * 0.35)),
+        max(10, int(peak * 0.45)),
+        max(10, int(peak * 0.55)),
+    }
+    found = {}
+    for threshold in sorted(thresholds):
+        for y0, y1 in _row_runs(rows, threshold):
+            band = mask[y0:y1]
+            # Разбиваем строку на колонки: иначе элемент в другой части
+            # широкого экрана раздувает общий bbox и ломает детект.
+            for x0, x1 in _runs(band.any(axis=0)):
+                if x1 - x0 < 20:
+                    continue
+                box = (rx + x0, ry + y0, x1 - x0, y1 - y0)
+                if not _box_ok(box, frame_w, frame_h):
+                    continue
+                fill = float(band[:, x0:x1].mean())
+                if fill < min_fill:
+                    continue
+                if fill > found.get(box, 0.0):
+                    found[box] = fill
+    return found.items()
 
 
 def find_close_box(frame, rois=None):
-    """Ищет жёлтую кнопку закрытия обращения. rois — (x,y,w,h) в кадре."""
+    """Ищет кнопку закрытия обращения. rois — (x,y,w,h) в кадре."""
     h, w = frame.shape[:2]
     if rois is None:
         rois = [(0, 0, w, h)]
-    candidates = []
+    candidates = {}
     for rx, ry, rw, rh in rois:
         rx = max(0, int(rx))
         ry = max(0, int(ry))
@@ -224,48 +292,39 @@ def find_close_box(frame, rois=None):
         if rw < 60 or rh < 40:
             continue
         sub = frame[ry:ry + rh, rx:rx + rw]
-        mask = yellow_mask(sub)
-        rows = mask.sum(axis=1)
-        peak = int(rows.max()) if len(rows) else 0
-        if peak < 10:
-            continue
-        # Несколько порогов: рядом с панелью может быть большая жёлтая плашка,
-        # из-за которой 55% от пика «съедят» узкую кнопку закрытия.
-        thresholds = {
-            10, 30, 70, 130,
-            max(10, int(peak * 0.35)),
-            max(10, int(peak * 0.45)),
-            max(10, int(peak * 0.55)),
-        }
-        seen = set()
-        for threshold in sorted(thresholds):
-            for y0, y1 in _row_runs(rows, threshold):
-                band = mask[y0:y1]
-                # Разбиваем строку на колонки: иначе жёлтый элемент в другой
-                # части широкого экрана раздувает общий bbox и ломает детект.
-                for x0, x1 in _runs(band.any(axis=0)):
-                    if x1 - x0 < 20:
-                        continue
-                    box = (rx + x0, ry + y0, x1 - x0, y1 - y0)
-                    if box in seen or not _box_ok(box, w, h):
-                        continue
-                    seen.add(box)
-                    fill = float(band[:, x0:x1].mean())
-                    if fill < 0.82:
-                        continue
-                    narrow_matches = _context_score(frame, box)
-                    wide_matches = _wide_context_score(frame, box)
-                    layout = "wide" if wide_matches > narrow_matches else "narrow"
-                    matches = wide_matches if layout == "wide" else narrow_matches
-                    aspect = box[2] / max(box[3], 1)
+        masks = ((yellow_mask(sub), 0.82, True),
+                 (dim_yellow_mask(sub), 0.80, False))
+        for mask, min_fill, solid in masks:
+            for box, fill in _mask_candidates(mask, rx, ry, w, h, min_fill):
+                narrow_matches = _context_score(frame, box)
+                wide_matches = _wide_context_score(frame, box)
+                layout = "wide" if (wide_matches >= 3 and
+                                    _wide_alignment(frame, box)) else (
+                    "wide" if wide_matches > narrow_matches else "narrow")
+                matches = wide_matches if layout == "wide" else narrow_matches
+                aspect = box[2] / max(box[3], 1)
+                if solid:
                     required_fill = 0.90 if layout == "wide" else 0.97
-                    if matches >= 4 or (fill >= required_fill and 4.6 <= aspect <= 6.0 and matches >= 3):
-                        candidates.append((box, fill, matches))
+                    accepted = (matches >= 4 or
+                                (fill >= required_fill and
+                                 4.6 <= aspect <= 6.0 and matches >= 3))
+                else:
+                    # Затемнённая кнопка не даёт яркой заливки, поэтому
+                    # дополнительно сверяем позиции поля ответа и «Ответить».
+                    accepted = (matches >= 4 or
+                                (layout == "wide" and matches >= 3 and
+                                 fill >= 0.80 and
+                                 _wide_alignment(frame, box)))
+                if accepted:
+                    if fill > candidates.get(box, (0.0, 0))[0]:
+                        candidates[box] = (fill, matches)
     if not candidates:
         return None
     # Большая кнопка важнее мелкой, контекст — при близких размерах.
-    candidates.sort(key=lambda c: (c[0][2] * c[0][3]) * (1.0 + 0.35 * c[2]), reverse=True)
-    return candidates[0][0]
+    ranked = [(box, fill, matches) for box, (fill, matches) in candidates.items()]
+    ranked.sort(key=lambda c: ((c[0][2] * c[0][3]) * (1.0 + 0.35 * c[2]), c[1]),
+                reverse=True)
+    return ranked[0][0]
 
 
 def detect(frame, monitor_rects, origin=(0, 0)):
