@@ -2,8 +2,8 @@
 кастомные скроллбары, элизис текста, живые слайдеры, тосты. Бэкенд не меняется."""
 import os
 
-from PySide6.QtCore import Qt, QTimer, Signal, QRect, QPoint, QSize
-from PySide6.QtGui import QPainter, QColor, QFont, QPen
+from PySide6.QtCore import Qt, QTimer, Signal, QRect, QPoint, QSize, QUrl
+from PySide6.QtGui import QPainter, QColor, QFont, QPen, QGuiApplication, QDesktopServices
 from PySide6.QtWidgets import (QMainWindow, QWidget, QListWidget, QListWidgetItem, QStackedWidget,
                                QHBoxLayout, QVBoxLayout, QGridLayout, QFormLayout, QLabel,
                                QPushButton, QPlainTextEdit, QLineEdit, QCheckBox, QSpinBox,
@@ -29,6 +29,8 @@ ACCENT_HI = "#ffd43b"
 OK = "#3fb950"
 BAD = "#e05252"
 INFO = "#58a6ff"
+AUTHOR_NAME = "Slayez"
+AUTHOR_DISCORD_ID = "327456868844699649"
 
 THEME = f"""
 QWidget {{ background: {BG}; color: {TEXT}; font-family: 'Segoe UI'; font-size: 13px; }}
@@ -1032,6 +1034,103 @@ class Stepper(QWidget):
         self.valueChanged.emit(v)
 
 
+class AboutPage(QWidget):
+    def __init__(self, controller):
+        super().__init__()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        hero = card()
+        hv = QVBoxLayout(hero)
+        hv.setContentsMargins(20, 18, 20, 18)
+        hv.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        mark = QLabel("N")
+        mark.setObjectName("logo")
+        mark.setFixedSize(62, 62)
+        mark.setAlignment(Qt.AlignCenter)
+        mark.setStyleSheet("background:%s; color:%s; font-size:30px; font-weight:700;"
+                           "border-radius:14px;" % (ACCENT, BG))
+        head.addWidget(mark)
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        title = QLabel(APP_NAME)
+        title.setStyleSheet("font-size:24px; font-weight:700;")
+        names.addWidget(title)
+        names.addWidget(dim("Версия " + APP_VERSION + " · биндер для админ-панели Nova RP"))
+        head.addLayout(names)
+        head.addStretch(1)
+        hv.addLayout(head)
+        hv.addWidget(dim(
+            "Ответы, поиск, статистика и оверлей поверх игры. Память игры не читается: "
+            "панель находится по пикселям экрана, а ввод выполняется средствами Windows.", True))
+        root.addWidget(hero)
+
+        author = card()
+        av = QVBoxLayout(author)
+        av.setContentsMargins(18, 15, 18, 15)
+        av.setSpacing(6)
+        av.addWidget(section("Автор"))
+        who = QLabel(AUTHOR_NAME)
+        who.setStyleSheet("font-size:21px; font-weight:700; color:%s;" % ACCENT)
+        av.addWidget(who)
+        av.addWidget(dim("Разработка, поддержка и обновления Nova Binder.", True))
+        root.addWidget(author)
+
+        discord = card()
+        dv = QVBoxLayout(discord)
+        dv.setContentsMargins(18, 15, 18, 15)
+        dv.setSpacing(8)
+        dv.addWidget(section("Discord"))
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        nick = QLabel(AUTHOR_NAME)
+        nick.setStyleSheet("font-size:16px; font-weight:600;")
+        row.addWidget(nick)
+        did = QLabel(AUTHOR_DISCORD_ID)
+        did.setObjectName("kbd")
+        did.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        row.addWidget(did)
+        row.addStretch(1)
+        dv.addLayout(row)
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        self.btn_copy = QPushButton("Скопировать Discord ID")
+        self.btn_copy.clicked.connect(self._copy_id)
+        btns.addWidget(self.btn_copy)
+        btn_open = QPushButton("Открыть профиль в Discord")
+        btn_open.clicked.connect(self._open_discord)
+        btns.addWidget(btn_open)
+        btns.addStretch(1)
+        dv.addLayout(btns)
+        dv.addWidget(dim("По вопросам работы биндера и предложениям — в Discord.", True))
+        root.addWidget(discord)
+
+        note = card()
+        nv = QVBoxLayout(note)
+        nv.setContentsMargins(18, 15, 18, 15)
+        nv.setSpacing(6)
+        nv.addWidget(section("О программе"))
+        nv.addWidget(dim(
+            "Nova Binder — самостоятельная реализация биндера для администрации. "
+            "Идея и публичное описание — Nova Binder (debumich).", True))
+        nv.addWidget(dim(
+            "Профиль, ответы и статистика хранятся локально. Приложение не читает "
+            "память игры и не отправляет данные в сеть.", True))
+        root.addWidget(note)
+        root.addStretch(1)
+
+    def _copy_id(self):
+        QGuiApplication.clipboard().setText(AUTHOR_DISCORD_ID)
+        self.btn_copy.setText("Скопировано")
+        QTimer.singleShot(1600, lambda: self.btn_copy.setText("Скопировать Discord ID"))
+
+    def _open_discord(self):
+        QDesktopServices.openUrl(QUrl("https://discord.com/users/" + AUTHOR_DISCORD_ID))
+
+
 class SettingsPage(QWidget):
     def __init__(self, controller):
         super().__init__()
@@ -1103,6 +1202,11 @@ class SettingsPage(QWidget):
         f.addRow("Формат счётчика", self.ed_counter_fmt)
         v.addLayout(f)
         v.addWidget(dim("{today} — сегодня, {session} — смена, {total} — всего.", True))
+        self.chk_browser_pin = Switch("Закреплять окно «Все ответы» поверх игры")
+        self.chk_browser_pin.toggled.connect(self._dirty)
+        v.addWidget(self.chk_browser_pin)
+        v.addWidget(dim("Окно «Все ответы» использует тот же масштаб и прозрачность, "
+                        "что и панель; позиция запоминается.", True))
         root.addWidget(c3)
 
         c4 = card()
@@ -1190,6 +1294,7 @@ class SettingsPage(QWidget):
         self.sl_opacity.setValue(round(float(s.get("panel_opacity", 0.95)) * 100))
         self.st_cols.lbl.setText(str(int(s.get("panel_columns", 2))))
         self.chk_counter.setChecked(bool(s.get("counter_enabled", True)))
+        self.chk_browser_pin.setChecked(bool(s.get("browser_pinned", True)))
         self.ed_counter_fmt.setText(s.get("counter_format", ""))
         for w, key in ((self.hk_editor, "hotkey_editor"), (self.hk_panel, "hotkey_panel"),
                        (self.hk_quick, "hotkey_quick")):
@@ -1216,6 +1321,7 @@ class SettingsPage(QWidget):
         s["panel_opacity"] = self.sl_opacity.value() / 100
         s["panel_columns"] = self.st_cols.value()
         s["counter_enabled"] = self.chk_counter.isChecked()
+        s["browser_pinned"] = self.chk_browser_pin.isChecked()
         s["counter_format"] = self.ed_counter_fmt.text()
         s["hotkey_editor"] = self.hk_editor.value()
         s["hotkey_panel"] = self.hk_panel.value()
@@ -1267,7 +1373,8 @@ class SettingsPage(QWidget):
 
 class MainWindow(QMainWindow):
     PAGES = [("replies", "▦  Ответы"), ("panel", "◉  Панель"),
-              ("stats", "◔  Статистика"), ("settings", "⚙  Настройки")]
+              ("stats", "◔  Статистика"), ("settings", "⚙  Настройки"),
+              ("about", "ⓘ  О программе")]
 
     def __init__(self, controller):
         super().__init__()
@@ -1329,6 +1436,7 @@ class MainWindow(QMainWindow):
             "panel": _scroll(PanelPage(controller)),
             "stats": _scroll(StatsPage(controller)),
             "settings": _scroll(SettingsPage(controller)),
+            "about": _scroll(AboutPage(controller)),
         }
         for key, _ in self.PAGES:
             self.stack.addWidget(self.pages[key])

@@ -145,6 +145,8 @@ DEFAULT_SETTINGS = {
     "panel_opacity": 0.95,
     "panel_columns": 2,
     "panel_pos": {"fx": 0.02, "fy": 0.30},
+    "browser_pinned": True,
+    "browser_pos": {"fx": 0.58, "fy": 0.12},
     "counter_enabled": True,
     "counter_pos": {"fx": 0.012, "fy": 0.02},
     "counter_format": "Сегодня: {today} · Смена: {session}",

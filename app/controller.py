@@ -81,6 +81,8 @@ class Controller(QObject):
         a3.triggered.connect(self.toggle_editor)
         a_all = QAction("Все ответы и поиск…", menu)
         a_all.triggered.connect(self.show_replies_browser)
+        a_about = QAction("О программе", menu)
+        a_about.triggered.connect(lambda: self.show_settings("about"))
         a4 = QAction("Проверить панель сейчас", menu)
         a4.triggered.connect(self.check_panel)
         a5 = QAction("Выход", menu)
@@ -90,6 +92,8 @@ class Controller(QObject):
         menu.addAction(a3)
         menu.addAction(a_all)
         menu.addAction(a4)
+        menu.addSeparator()
+        menu.addAction(a_about)
         menu.addSeparator()
         menu.addAction(a5)
         self.tray.setContextMenu(menu)
@@ -133,6 +137,14 @@ class Controller(QObject):
         fx = min(0.98, max(0.0, (pos.x() - x) / max(w, 1)))
         fy = min(0.98, max(0.0, (pos.y() - y) / max(h, 1)))
         self.storage.settings[kind] = {"fx": round(fx, 4), "fy": round(fy, 4)}
+        self.storage.save()
+
+    def save_browser_pos(self, pos):
+        rect = self.game_logical_rect() or self._fallback_rect()
+        x, y, w, h = rect
+        fx = min(0.98, max(0.0, (pos.x() - x) / max(w, 1)))
+        fy = min(0.98, max(0.0, (pos.y() - y) / max(h, 1)))
+        self.storage.settings["browser_pos"] = {"fx": round(fx, 4), "fy": round(fy, 4)}
         self.storage.save()
 
     # ---------- показ/скрытие ----------
@@ -310,6 +322,8 @@ class Controller(QObject):
         self.panel.apply_style()
         self.panel.rebuild()
         self.counter.refresh()
+        if self._replies_browser is not None:
+            self._replies_browser.apply_style()
         self.refresh_hotkeys()
         self.detector.restart_interval()
         self.place_overlays()
