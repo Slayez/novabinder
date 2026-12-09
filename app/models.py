@@ -139,6 +139,7 @@ DEFAULT_SETTINGS = {
     "server_name": "Nova RP",
     "game_title": "RAGE",
     "chat_key": "T",
+    "insert_mode": "paste",
     "detect_ms": 350,
     "panel_scale": 1.0,
     "panel_opacity": 0.95,

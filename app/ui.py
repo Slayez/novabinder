@@ -1,7 +1,6 @@
 """Nova Binder — интерфейс настроек. Дизайн-система: карточки, свитчи, чипы,
 кастомные скроллбары, элизис текста, живые слайдеры, тосты. Бэкенд не меняется."""
 import os
-import re
 
 from PySide6.QtCore import Qt, QTimer, Signal, QRect, QPoint, QSize
 from PySide6.QtGui import QPainter, QColor, QFont, QPen
@@ -13,7 +12,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QListWidget, QListWidgetIte
                                QSizePolicy, QAbstractSpinBox, QLayout)
 
 from . import APP_NAME, APP_VERSION, winapi
-from .models import Reply, ACTIONS, default_replies, new_id
+from .models import Reply, default_replies, new_id
 from .panel import TITLES as POINT_TITLES, POINT_ORDER
 from .storage import ProfileError
 
@@ -539,18 +538,6 @@ class RepliesPage(QWidget):
         grid.addWidget(self.ed_hotkey, 1, 1)
         grid.setColumnStretch(1, 1)
         rv.addLayout(grid)
-        rv.addWidget(section("Действия после ответа"))
-        self.action_checks = {}
-        act = []
-        for aid, title in ACTIONS:
-            b = QPushButton(title)
-            b.setProperty("chip", True)
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.toggled.connect(self._dirty)
-            self.action_checks[aid] = b
-            act.append(b)
-        rv.addWidget(chip_row(act))
         rv.addStretch(1)
         right = _scroll(right_inner)
         split.addWidget(right)
@@ -602,8 +589,6 @@ class RepliesPage(QWidget):
                   self.chk_panel, self.chk_send, self.chk_stats, self.btn_copy,
                   self.btn_del, self.btn_up, self.btn_down, self.btn_test):
             w.setEnabled(enabled)
-        for b in self.action_checks.values():
-            b.setEnabled(enabled)
         if r:
             self.ed_name.setText(r.name)
             self.ed_text.setPlainText(r.text)
@@ -613,8 +598,6 @@ class RepliesPage(QWidget):
             self.chk_panel.setChecked(r.on_panel)
             self.chk_send.setChecked(r.send_now)
             self.chk_stats.setChecked(r.count_stats)
-            for aid, b in self.action_checks.items():
-                b.setChecked(aid in r.actions)
             self.lbl_count.setText("%d знаков" % len(r.text))
         self._loading = False
 
@@ -635,7 +618,7 @@ class RepliesPage(QWidget):
         r.on_panel = self.chk_panel.isChecked()
         r.send_now = self.chk_send.isChecked()
         r.count_stats = self.chk_stats.isChecked()
-        r.actions = [aid for aid, b in self.action_checks.items() if b.isChecked()]
+        r.actions = []
         self._save_timer.start()
 
     def _flush(self):
@@ -857,144 +840,6 @@ class PanelPage(QWidget):
                                     "и нажмите ещё раз.")
         else:
             self.lbl_detect.setText("Найдено. Клики будут рассчитаны от жёлтой кнопки.")
-
-
-class CommandsPage(QWidget):
-    def __init__(self, controller):
-        super().__init__()
-        self.c = controller
-        root = QHBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Horizontal)
-        split.setChildrenCollapsible(False)
-        left = card()
-        left.setMinimumWidth(260)
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(12, 12, 12, 12)
-        lv.setSpacing(8)
-        self.list = QListWidget()
-        self.list.currentRowChanged.connect(self._load)
-        lv.addWidget(self.list, 1)
-        btns = QHBoxLayout()
-        btns.setSpacing(6)
-        add = QPushButton("＋ Добавить")
-        add.setObjectName("accent")
-        add.clicked.connect(self._add)
-        rem = HoldButton("Удалить")
-        rem.held.connect(self._remove)
-        btns.addWidget(add)
-        btns.addWidget(rem)
-        lv.addLayout(btns)
-        split.addWidget(left)
-        right = card()
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(16, 16, 16, 16)
-        rv.setSpacing(10)
-        rv.addWidget(section("Команда"))
-        form = QFormLayout()
-        form.setSpacing(8)
-        self.ed_name = QLineEdit()
-        self.ed_name.textEdited.connect(self._dirty)
-        form.addRow("Название", self.ed_name)
-        self.ed_tpl = QLineEdit()
-        self.ed_tpl.setPlaceholderText("/mute {id} {minutes} {reason}")
-        self.ed_tpl.textEdited.connect(self._dirty)
-        form.addRow("Шаблон", self.ed_tpl)
-        rv.addLayout(form)
-        rv.addWidget(dim("Параметры в фигурных скобках спрашиваются перед отправкой. Команда уходит "
-                         "в чат игры (клавиша чата — в настройках). Список отредактируйте под "
-                         "команды своего сервера.", True))
-        send = QPushButton("▶ Отправить команду")
-        send.setObjectName("accent")
-        send.clicked.connect(self._send)
-        rv.addWidget(send)
-        rv.addStretch(1)
-        split.addWidget(right)
-        split.setSizes([300, 620])
-        root.addWidget(split)
-        self._loading = False
-        self.reload()
-
-    def reload(self):
-        self._loading = True
-        self.list.clear()
-        for cmd in self.c.storage.commands:
-            self.list.addItem(cmd.get("name", "?"))
-        self._loading = False
-        if self.list.count():
-            self.list.setCurrentRow(0)
-
-    def _current(self):
-        i = self.list.currentRow()
-        if 0 <= i < len(self.c.storage.commands):
-            return self.c.storage.commands[i]
-        return None
-
-    def _load(self):
-        if self._loading:
-            return
-        cmd = self._current()
-        self._loading = True
-        self.ed_name.setText(cmd.get("name", "") if cmd else "")
-        self.ed_tpl.setText(cmd.get("template", "") if cmd else "")
-        self._loading = False
-
-    def _dirty(self):
-        if self._loading:
-            return
-        cmd = self._current()
-        if cmd is None:
-            return
-        cmd["name"] = self.ed_name.text()
-        cmd["template"] = self.ed_tpl.text()
-        self.c.storage.save()
-        i = self.list.currentRow()
-        self._loading = True
-        self.list.item(i).setText(cmd["name"] or "?")
-        self._loading = False
-
-    def _add(self):
-        self.c.storage.commands.append({"name": "Новая команда", "template": "/"})
-        self.c.storage.save()
-        self.reload()
-        self.list.setCurrentRow(len(self.c.storage.commands) - 1)
-
-    def _remove(self):
-        cmd = self._current()
-        if cmd:
-            self.c.storage.commands.remove(cmd)
-            self.c.storage.save()
-            self.reload()
-
-    def _send(self):
-        cmd = self._current()
-        if not cmd:
-            return
-        template = cmd.get("template", "")
-        params = list(dict.fromkeys(re.findall(r"\{(\w+)\}", template)))
-        values = {}
-        if params:
-            dlg = QDialog(self)
-            dlg.setWindowTitle(cmd.get("name", "Команда"))
-            dlg.setStyleSheet(THEME)
-            lay = QFormLayout(dlg)
-            lay.setContentsMargins(16, 16, 16, 16)
-            edits = {}
-            for p in params:
-                e = QLineEdit()
-                edits[p] = e
-                lay.addRow(p, e)
-            ok = QPushButton("Отправить")
-            ok.setObjectName("accent")
-            ok.clicked.connect(dlg.accept)
-            lay.addRow(ok)
-            if dlg.exec() != QDialog.Accepted:
-                return
-            values = {p: e.text() for p, e in edits.items()}
-        rendered = template
-        for p, v in values.items():
-            rendered = rendered.replace("{%s}" % p, v)
-        self.c.run_command(rendered)
 
 
 class ChartWidget(QWidget):
@@ -1223,6 +1068,7 @@ class SettingsPage(QWidget):
         self.ed_chat.setMaxLength(6)
         self.ed_chat.textEdited.connect(self._dirty)
         f.addRow("Клавиша чата игры", self.ed_chat)
+        f.addRow("Вставка ответа", dim("Мгновенно через буфер (Ctrl+V)"))
         v.addLayout(f)
         self.sl_detect, self.lb_detect = self._slider(150, 2000, 50, " мс")
         self.sl_detect.valueChanged.connect(self._dirty)
@@ -1364,6 +1210,7 @@ class SettingsPage(QWidget):
         s["admin_name"] = self.ed_admin.text()
         s["server_name"] = self.ed_server.text()
         s["chat_key"] = self.ed_chat.text().upper() or "T"
+        s["insert_mode"] = "paste"
         s["detect_ms"] = self.sl_detect.value()
         s["panel_scale"] = self.sl_scale.value() / 100
         s["panel_opacity"] = self.sl_opacity.value() / 100
@@ -1420,7 +1267,7 @@ class SettingsPage(QWidget):
 
 class MainWindow(QMainWindow):
     PAGES = [("replies", "▦  Ответы"), ("panel", "◉  Панель"),
-             ("commands", "⌘  Команды"), ("stats", "◔  Статистика"), ("settings", "⚙  Настройки")]
+              ("stats", "◔  Статистика"), ("settings", "⚙  Настройки")]
 
     def __init__(self, controller):
         super().__init__()
@@ -1480,7 +1327,6 @@ class MainWindow(QMainWindow):
         self.pages = {
             "replies": RepliesPage(controller),
             "panel": _scroll(PanelPage(controller)),
-            "commands": CommandsPage(controller),
             "stats": _scroll(StatsPage(controller)),
             "settings": _scroll(SettingsPage(controller)),
         }

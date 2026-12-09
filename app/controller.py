@@ -229,22 +229,16 @@ class Controller(QObject):
             return
         text = render_text(reply.text, self.storage.settings)
         # Клик в поле ввода обязателен: без него игра не получает фокус ввода,
-        # и текст уходит в никуда. Курсор после клика возвращает Executor.
-        steps = [("click", "input"), ("sleep", 0.12), ("type", text)]
+        # и текст уходит в никуда. Вставляем всю строку через буфер обмена,
+        # чтобы длинный ответ появлялся сразу, а не печатался по буквам.
+        steps = [("click", "input"), ("sleep", 0.18), ("paste", text)]
         if reply.send_now:
-            steps += [("sleep", 0.12), ("click", "answer")]
-        for aid in reply.actions:
-            steps += [("sleep", 0.18), ("click", aid)]
+            # Enter надёжнее клика по кнопке «Ответить»: не зависит от раскладки
+            # панели и одновременно гарантирует реальную отправку сообщения.
+            steps += [("sleep", 0.22), ("key", winapi.VK_RETURN)]
         self._pending_stats = None if test else (reply.id if reply.count_stats else None)
         if not self.executor.run_plan(steps):
             self.notification.emit("Исполнитель занят.")
-
-    def trigger_action(self, action_id):
-        if self.executor.running():
-            self.notification.emit("Предыдущее действие ещё выполняется.")
-            return
-        self._pending_stats = None
-        self.executor.run_plan([("click", action_id)])
 
     def run_command(self, rendered):
         if self.executor.running():
@@ -261,7 +255,8 @@ class Controller(QObject):
         winapi.set_foreground(hwnd)
         self._pending_stats = None
         self.executor.run_plan(
-            [("key", vk), ("sleep", 0.12), ("type", rendered), ("key", winapi.VK_RETURN)])
+            [("key", vk), ("sleep", 0.12), ("paste", rendered),
+             ("sleep", 0.08), ("key", winapi.VK_RETURN)])
 
     def on_exec_finished(self, ok, msg):
         if ok:

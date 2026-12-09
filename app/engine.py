@@ -11,7 +11,7 @@ import numpy as np
 from PySide6.QtCore import QThread, QObject, Signal, QAbstractNativeEventFilter
 
 from . import winapi
-from .panel import OFFSETS, PanelGeometry, find_close_box
+from .panel import OFFSETS, PanelGeometry, find_close_box, infer_layout
 
 
 def capture_panel(sct=None, full=False):
@@ -42,7 +42,9 @@ def capture_panel(sct=None, full=False):
                 continue
             abs_box = (x + box[0], y + box[1], box[2], box[3])
             geo = PanelGeometry(
-                abs_box, (mon["left"], mon["top"], mon["width"], mon["height"]))
+                abs_box,
+                (mon["left"], mon["top"], mon["width"], mon["height"]),
+                layout=infer_layout(frame, box))
             if best is None or geo.box[2] * geo.box[3] > best.box[2] * best.box[3]:
                 best = geo
         return best
@@ -246,14 +248,18 @@ class Executor(QObject):
                         winapi.set_foreground(hwnd)
                         time.sleep(0.03)
                     winapi.click(x, y)
-                    # Сразу убираем курсор с кнопки/поля, чтобы он не мешал
-                    # вводу и не оставался висеть на панели.
+                    # Не возвращаем мышь сразу после клика по полю: если увести
+                    # курсор из панели, игра может снять фокус с поля ввода, и
+                    # Ctrl+V с Enter уйдут уже не в панель. Вернём мышь в конце.
                     time.sleep(0.02)
-                    restore_cursor()
                 elif kind == "type":
                     if target_hwnd and winapi.is_window(target_hwnd):
                         winapi.set_foreground(target_hwnd)
                     winapi.type_text(val)
+                elif kind == "paste":
+                    if target_hwnd and winapi.is_window(target_hwnd):
+                        winapi.set_foreground(target_hwnd)
+                    winapi.paste_text(val)
                 elif kind == "key":
                     if target_hwnd and winapi.is_window(target_hwnd):
                         winapi.set_foreground(target_hwnd)

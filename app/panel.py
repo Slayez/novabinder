@@ -40,8 +40,16 @@ TITLES = {
     "back": "← К списку",
 }
 # Порядок для страницы диагностики.
-POINT_ORDER = ["input", "answer", "tp_to_player", "tp_to_self", "spectate",
-               "spectate_cheat", "mute", "kick", "mark", "transfer", "close", "back"]
+POINT_ORDER = ["input", "answer", "close"]
+
+# Новая широкая админ-панель: отдельная геометрия только для поля ответа,
+# кнопки «Ответить» и жёлтой «Закрыть обращение». Действия после ответа не нужны.
+WIDE_REF_CLOSE = (1230.0, 1018.0, 157.0, 30.0)
+WIDE_OVERRIDES = {
+    "input": (470.0, 58.0),
+    "answer": (665.0, 49.0),
+    "close": (78.5, 15.0),
+}
 
 
 @dataclass(frozen=True)
@@ -49,13 +57,25 @@ class PanelGeometry:
     """Найденный якорь и экран, на котором он находится (физ. координаты)."""
     box: tuple          # left, top, width, height жёлтой кнопки
     monitor: tuple      # left, top, width, height монитора
+    layout: str = "narrow"
+
+    @property
+    def _reference(self):
+        return WIDE_REF_CLOSE if self.layout == "wide" else REF_CLOSE
+
+    @property
+    def _offsets(self):
+        return WIDE_OVERRIDES if self.layout == "wide" else OFFSETS
 
     @property
     def scale(self):
-        return (self.box[2] / REF_CLOSE[2], self.box[3] / REF_CLOSE[3])
+        ref = self._reference
+        return (self.box[2] / ref[2], self.box[3] / ref[3])
 
     def point(self, name):
-        dx, dy = OFFSETS[name]
+        if self.layout == "wide" and name not in WIDE_OVERRIDES:
+            raise RuntimeError("Кнопка отсутствует в упрощённой версии.")
+        dx, dy = self._offsets[name]
         sx, sy = self.scale
         return (round(self.box[0] + dx * sx), round(self.box[1] + dy * sy))
 
@@ -153,6 +173,43 @@ def _context_score(frame, box):
     return score
 
 
+def _redish(color):
+    return (color is not None and color[0] > 35 and color[1] < 55
+            and color[2] < 55 and color[0] > color[1] + 8)
+
+
+def _wide_context_score(frame, box):
+    """Распознавание раскладки новой широкой панели (без кнопок-действий)."""
+    x, y, w, h = box
+    sx, sy = w / WIDE_REF_CLOSE[2], h / WIDE_REF_CLOSE[3]
+
+    def sample(dx, dy):
+        return _sample(frame, x + dx * sx, y + dy * sy)
+
+    score = 0
+    if _redish(sample(321.0, -33.0)):       # Мут в первом ряду
+        score += 1
+    if _redish(sample(375.0, -33.0)):       # Кик в первом ряду
+        score += 1
+    color = sample(470.0, 58.0)             # поле ответа
+    if color is not None and color.max() < 55:
+        score += 1
+    color = sample(665.0, 49.0)             # «Ответить»
+    if color is not None and color.max() < 70:
+        score += 1
+    color = sample(78.5, 15.0)              # жёлтая «Закрыть обращение»
+    if color is not None:
+        r, g, b = color
+        if r > 35 and g > 25 and b < 45 and r > g:
+            score += 1
+    return score
+
+
+def infer_layout(frame, box):
+    """narrow = классическая панель; wide = новая широкая админка."""
+    return "wide" if _wide_context_score(frame, box) > _context_score(frame, box) else "narrow"
+
+
 def find_close_box(frame, rois=None):
     """Ищет жёлтую кнопку закрытия обращения. rois — (x,y,w,h) в кадре."""
     h, w = frame.shape[:2]
@@ -174,7 +231,12 @@ def find_close_box(frame, rois=None):
             continue
         # Несколько порогов: рядом с панелью может быть большая жёлтая плашка,
         # из-за которой 55% от пика «съедят» узкую кнопку закрытия.
-        thresholds = {10, 30, 70, 130, max(10, int(peak * 0.55))}
+        thresholds = {
+            10, 30, 70, 130,
+            max(10, int(peak * 0.35)),
+            max(10, int(peak * 0.45)),
+            max(10, int(peak * 0.55)),
+        }
         seen = set()
         for threshold in sorted(thresholds):
             for y0, y1 in _row_runs(rows, threshold):
@@ -191,9 +253,13 @@ def find_close_box(frame, rois=None):
                     fill = float(band[:, x0:x1].mean())
                     if fill < 0.82:
                         continue
-                    matches = _context_score(frame, box)
+                    narrow_matches = _context_score(frame, box)
+                    wide_matches = _wide_context_score(frame, box)
+                    layout = "wide" if wide_matches > narrow_matches else "narrow"
+                    matches = wide_matches if layout == "wide" else narrow_matches
                     aspect = box[2] / max(box[3], 1)
-                    if matches >= 4 or (fill > 0.97 and 4.6 <= aspect <= 6.0 and matches >= 3):
+                    required_fill = 0.90 if layout == "wide" else 0.97
+                    if matches >= 4 or (fill >= required_fill and 4.6 <= aspect <= 6.0 and matches >= 3):
                         candidates.append((box, fill, matches))
     if not candidates:
         return None
@@ -225,4 +291,4 @@ def detect(frame, monitor_rects, origin=(0, 0)):
     if chosen is None:
         mx, my, mw, mh = monitor_rects[0]
         chosen = (mx + ox, my + oy, mw, mh)
-    return PanelGeometry(abs_box, chosen)
+    return PanelGeometry(abs_box, chosen, layout=infer_layout(frame, box))

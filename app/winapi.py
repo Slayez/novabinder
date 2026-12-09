@@ -18,6 +18,9 @@ MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0001, 0x0002, 0x0
 MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK = 0x8000, 0x4000
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 1, 2, 4, 8, 0x4000
 VK_RETURN, VK_ESCAPE, VK_SPACE, VK_TAB = 0x0D, 0x1B, 0x20, 0x09
+VK_CONTROL, VK_V = 0x11, 0x56
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW = 0x08000000, 0x00000080
 WM_HOTKEY = 0x0312
@@ -63,6 +66,22 @@ gdi32.GetPixel.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int)
 gdi32.GetPixel.restype = wintypes.COLORREF
 user32.RegisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT)
 user32.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
+user32.OpenClipboard.argtypes = (wintypes.HWND,)
+user32.OpenClipboard.restype = wintypes.BOOL
+user32.CloseClipboard.argtypes = ()
+user32.CloseClipboard.restype = wintypes.BOOL
+user32.EmptyClipboard.argtypes = ()
+user32.EmptyClipboard.restype = wintypes.BOOL
+user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
+user32.SetClipboardData.restype = wintypes.HANDLE
+kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalLock.restype = wintypes.LPVOID
+kernel32.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalUnlock.restype = wintypes.BOOL
+kernel32.GlobalFree.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalFree.restype = wintypes.HGLOBAL
 user32.WindowFromPoint.argtypes = (wintypes.POINT,)
 user32.WindowFromPoint.restype = wintypes.HWND
 user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
@@ -104,6 +123,41 @@ def is_admin():
         return False
 
 
+def set_clipboard_text(text):
+    """Поместить Unicode-текст в буфер обмена, сохранив содержимое на замену."""
+    clipboard_text = str(text).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    payload = (clipboard_text + "\0").encode("utf-16-le")
+    last_error = None
+    for _ in range(8):
+        if not user32.OpenClipboard(None):
+            last_error = ctypes.get_last_error()
+            time.sleep(0.025)
+            continue
+        handle = None
+        try:
+            if not user32.EmptyClipboard():
+                raise OSError(ctypes.get_last_error(), "Не удалось очистить буфер обмена")
+            handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(payload))
+            if not handle:
+                raise OSError(ctypes.get_last_error(), "GlobalAlloc для буфера обмена не прошёл")
+            target = kernel32.GlobalLock(handle)
+            if not target:
+                raise OSError(ctypes.get_last_error(), "GlobalLock для буфера обмена не прошёл")
+            try:
+                ctypes.memmove(target, payload, len(payload))
+            finally:
+                kernel32.GlobalUnlock(handle)
+            if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+                raise OSError(ctypes.get_last_error(), "SetClipboardData не прошёл")
+            handle = None  # Система получила владение памятью.
+            return
+        finally:
+            if handle:
+                kernel32.GlobalFree(handle)
+            user32.CloseClipboard()
+    raise OSError(last_error or 1, "Буфер обмена занят")
+
+
 def _send(*inputs):
     arr = (INPUT * len(inputs))(*inputs)
     if user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)) != len(inputs):
@@ -114,8 +168,25 @@ def _key(vk=0, scan=0, flags=0):
     return INPUT(type=INPUT_KEYBOARD, u=_INPUTunion(ki=KEYBDINPUT(vk, scan, flags, 0, 0)))
 
 
+def paste_text(text):
+    """Вставить Unicode-текст в активное поле через Ctrl+V.
+
+    Клавиши отправляем не одним пакетом, а с паузами: часть игр (CEF/Chromium)
+    иначе не успевает обработать сочетание и вставка теряется.
+    """
+    set_clipboard_text(text)
+    time.sleep(0.05)
+    _send(_key(vk=VK_CONTROL))
+    time.sleep(0.015)
+    _send(_key(vk=VK_V), _key(vk=VK_V, flags=KEYEVENTF_KEYUP))
+    time.sleep(0.015)
+    _send(_key(vk=VK_CONTROL, flags=KEYEVENTF_KEYUP))
+
+
 def tap_vk(vk):
-    _send(_key(vk=vk), _key(vk=vk, flags=KEYEVENTF_KEYUP))
+    _send(_key(vk=vk))
+    time.sleep(0.015)
+    _send(_key(vk=vk, flags=KEYEVENTF_KEYUP))
 
 
 def type_text(text):
